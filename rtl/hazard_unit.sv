@@ -41,12 +41,22 @@ module hazard_unit import rv32i_pkg::*; (
 
   /* verilator lint_off UNUSEDSIGNAL */
   // ---------------- STUB: replace below in Phase 1 ----------------
+  // ===== PERSON 1: load-use detection + 1-cycle stall =====
+  logic load_use_hazard;
+
+  assign load_use_hazard = idex_mem_read
+                        && (idex_rd_addr != 5'd0)
+                        && ((idex_rd_addr == id_rs1_addr) ||
+                            (idex_rd_addr == id_rs2_addr));
+
+  assign stall_if  = load_use_hazard;
+  assign stall_id  = load_use_hazard;
+  assign bubble_ex = load_use_hazard;
+
+  // ===== PERSON 2: forwarding (stub until Person 2 delivers) =====
   always_comb begin
     fwd_a_sel = 2'b00;
     fwd_b_sel = 2'b00;
-    stall_if  = 1'b0;
-    stall_id  = 1'b0;
-    bubble_ex = 1'b0;
   end
   // ---------------- end stub ----------------
   /* verilator lint_on UNUSEDSIGNAL */
