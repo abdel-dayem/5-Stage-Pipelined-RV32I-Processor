@@ -231,4 +231,51 @@ module core_top import rv32i_pkg::*; (
       .bubble_ex      (bubble_ex)
   );
 
+ // ===== PERSON 2 (BONUS): Forwarding Assertions =====
+`ifndef SYNTHESIS
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      // Held in reset: assertions disabled
+    end else begin
+      // A1: x0 protection — never forward to or from x0
+      assert (fwd_a_sel == 2'b00 || idex_rs1_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] fwd_a_sel=%b attempted to forward into x0", fwd_a_sel);
+      assert (fwd_b_sel == 2'b00 || idex_rs2_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] fwd_b_sel=%b attempted to forward into x0", fwd_b_sel);
+      assert (fwd_a_sel != 2'b01 || exmem_rd_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] EX/MEM forwarding to rs1 from x0");
+      assert (fwd_b_sel != 2'b01 || exmem_rd_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] EX/MEM forwarding to rs2 from x0");
+      assert (fwd_a_sel != 2'b10 || memwb_rd_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] MEM/WB forwarding to rs1 from x0");
+      assert (fwd_b_sel != 2'b10 || memwb_rd_addr_q != 5'd0)
+        else $error("[P2 ASSERT A1] MEM/WB forwarding to rs2 from x0");
+
+      // A2: No forwarding from squashed/invalid or non-writing pipeline slots
+      assert ((fwd_a_sel != 2'b01 && fwd_b_sel != 2'b01) || (exmem_valid_q && exmem_ctrl_q.reg_write))
+        else $error("[P2 ASSERT A2] EX/MEM forwarding from invalid or non-writing slot");
+      assert ((fwd_a_sel != 2'b10 && fwd_b_sel != 2'b10) || (memwb_valid_q && memwb_ctrl_q.reg_write))
+        else $error("[P2 ASSERT A2] MEM/WB forwarding from invalid or non-writing slot");
+
+      // A3: Legal forwarding select encoding (2'b11 is unused/illegal)
+      assert (fwd_a_sel != 2'b11 && fwd_b_sel != 2'b11)
+        else $error("[P2 ASSERT A3] Illegal forwarding select encoding (a=%b, b=%b)", fwd_a_sel, fwd_b_sel);
+
+      // A4: Priority — EX/MEM must always beat MEM/WB on matching rd != 0
+      if (exmem_valid_q && exmem_ctrl_q.reg_write && (exmem_rd_addr_q != 5'd0)) begin
+        assert ((exmem_rd_addr_q != idex_rs1_addr_q) || (fwd_a_sel == 2'b01))
+          else $error("[P2 ASSERT A4] EX/MEM priority violated on rs1 (fwd_a_sel=%b)", fwd_a_sel);
+        assert ((exmem_rd_addr_q != idex_rs2_addr_q) || (fwd_b_sel == 2'b01))
+          else $error("[P2 ASSERT A4] EX/MEM priority violated on rs2 (fwd_b_sel=%b)", fwd_b_sel);
+      end
+
+      // A5: Load-use safety — never forward from a load in EX/MEM to a valid EX instruction
+      if (idex_valid_q && exmem_valid_q && exmem_ctrl_q.mem_read) begin
+        assert (fwd_a_sel != 2'b01 && fwd_b_sel != 2'b01)
+          else $error("[P2 ASSERT A5] Illegal EX/MEM forwarding from load (a=%b, b=%b)", fwd_a_sel, fwd_b_sel);
+      end
+    end
+  end
+`endif
+
 endmodule : core_top
