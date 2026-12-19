@@ -53,10 +53,25 @@ module hazard_unit import rv32i_pkg::*; (
   assign stall_id  = load_use_hazard;
   assign bubble_ex = load_use_hazard;
 
-  // ===== PERSON 2: forwarding (stub until Person 2 delivers) =====
+  // ===== PERSON 2: forwarding (EX/MEM & MEM/WB -> EX, priority, x0 protection) =====
   always_comb begin
+    // Default: use register file values from ID/EX
     fwd_a_sel = 2'b00;
     fwd_b_sel = 2'b00;
+
+    // Operand A (rs1) forwarding — EX/MEM takes priority over MEM/WB
+    if (exmem_reg_write && (exmem_rd_addr != 5'd0) && (exmem_rd_addr == idex_rs1_addr)) begin
+      fwd_a_sel = 2'b01; // Forward from EX/MEM
+    end else if (memwb_reg_write && (memwb_rd_addr != 5'd0) && (memwb_rd_addr == idex_rs1_addr)) begin
+      fwd_a_sel = 2'b10; // Forward from MEM/WB
+    end
+
+    // Operand B (rs2) forwarding — EX/MEM takes priority over MEM/WB
+    if (exmem_reg_write && (exmem_rd_addr != 5'd0) && (exmem_rd_addr == idex_rs2_addr)) begin
+      fwd_b_sel = 2'b01; // Forward from EX/MEM
+    end else if (memwb_reg_write && (memwb_rd_addr != 5'd0) && (memwb_rd_addr == idex_rs2_addr)) begin
+      fwd_b_sel = 2'b10; // Forward from MEM/WB
+    end
   end
   // ---------------- end stub ----------------
   /* verilator lint_on UNUSEDSIGNAL */
