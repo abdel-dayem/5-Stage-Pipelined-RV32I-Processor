@@ -1,12 +1,16 @@
 // ============================================================
 // if_stage.sv — Program counter + instruction fetch.
+// Phase 2 (Person 4): Integrated dynamic branch prediction.
+// Priority: Redirect (MEM trap / EX mispred) > Stall > Dynamic Pred > PC+4
 // ============================================================
 module if_stage (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        stall,          // Hold PC (from hazard_unit)
-    input  logic        pc_sel_jump,    // 1 = redirect PC (from EX)
+    input  logic        pc_sel_jump,    // 1 = redirect PC (MEM trap or EX mispredict)
     input  logic [31:0] pc_jump_target,
+    input  logic        pred_taken,     // Dynamic prediction from branch_predictor
+    input  logic [31:0] pred_target,
     output logic [31:0] pc_out,
     output logic [31:0] instr_out
 );
@@ -20,8 +24,9 @@ module if_stage (
   );
 
   always_comb begin
-    if (pc_sel_jump) pc_d = pc_jump_target;
-    else             pc_d = pc_q + 32'd4;
+    if (pc_sel_jump)     pc_d = pc_jump_target;
+    else if (pred_taken) pc_d = pred_target;
+    else                 pc_d = pc_q + 32'd4;
   end
 
   always_ff @(posedge clk or negedge rst_n) begin

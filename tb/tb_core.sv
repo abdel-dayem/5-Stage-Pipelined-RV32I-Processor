@@ -1,13 +1,6 @@
 // ============================================================
 // tb_core.sv — Verilator 5+ self-checking testbench harness.
-//
-// Loads a .hex program into instruction memory, dumps waveforms
-// to dump.vcd, writes retirement traces to retire_log.txt, and
-// halts cleanly when EBREAK retires (or after MAX_CYCLES).
-//
-// Log format (matches sw/golden_model.py):
-//   <pc_hex> R <rd_dec> <wdata_hex>          (reg writes, rd != 0)
-//   <pc_hex> M <addr_hex> <data_hex> <size>  (stores)
+// Phase 2 (Person 4): Added CPI & Branch Prediction stats ($display only).
 // ============================================================
 `timescale 1ns/1ps
 
@@ -16,6 +9,7 @@ module tb_core;
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
+  // Override via Verilator -GENABLE_DYNAMIC_BP=0 for Static baseline
   core_top dut (
       .clk  (clk),
       .rst_n(rst_n)
@@ -27,6 +21,12 @@ module tb_core;
   string  program_hex;
   int     max_cycles;
   int     cycle_count = 0;
+
+  // Performance counters (stdout only — never written to retire_log.txt)
+  int retired_instrs   = 0;
+  int total_branches   = 0;
+  int taken_branches   = 0;
+  int mispredict_count = 0;
 
   initial begin
     if (!$value$plusargs("PROGRAM=%s", program_hex))
@@ -61,14 +61,35 @@ module tb_core;
   logic [31:0] retire_pc;
   assign retire_pc = dut.memwb_pc4_q - 32'd4;
 
+  // Track branch stats in EX stage (exclude squashed by MEM trap)
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
-      // Held in reset: no trace logging
+      total_branches   <= 0;
+      taken_branches   <= 0;
+      mispredict_count <= 0;
+    end else if (dut.bp_update_en) begin
+      total_branches <= total_branches + 1;
+      if (dut.jump_taken_ex) taken_branches <= taken_branches + 1;
+      if (dut.mispredict_ex) mispredict_count <= mispredict_count + 1;
+    end
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      retired_instrs <= 0;
     end else if (dut.memwb_valid_q) begin
+      retired_instrs <= retired_instrs + 1;
       if (dut.memwb_ctrl_q.is_ebreak) begin
+        int final_retired;
+        real cpi, mispred_rate;
+        final_retired = retired_instrs + 1;
+        cpi = (final_retired > 0) ? (real'(cycle_count) / real'(final_retired)) : 0.0;
+        mispred_rate = (total_branches > 0) ? (100.0 * real'(mispredict_count) / real'(total_branches)) : 0.0;
         $fclose(trace_fd);
         $display("tb_core: EBREAK retired at PC=0x%08h after %0d cycles (%s)",
                  retire_pc, cycle_count, program_hex);
+        $display("STATS: cycles=%0d retired=%0d CPI=%0.2f branches=%0d taken=%0d mispreds=%0d mispred_rate=%0.2f%%",
+                 cycle_count, final_retired, cpi, total_branches, taken_branches, mispredict_count, mispred_rate);
         $finish;
       end else if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
         $fdisplay(trace_fd, "%08h R %0d %08h",
