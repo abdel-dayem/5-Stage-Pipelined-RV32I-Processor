@@ -50,11 +50,6 @@ module id_stage import rv32i_pkg::*; (
   assign imm_u = {instr[31:12], 12'd0};
   assign imm_j = {{11{instr[31]}}, instr[31], instr[19:12], instr[20], instr[30:21], 1'b0};
 
-  /* verilator lint_off UNUSEDSIGNAL */
-  logic [31:0] imm_b_phase2_unused;
-  assign imm_b_phase2_unused = imm_b; // Used when Phase 2 branch decode is enabled
-  /* verilator lint_on UNUSEDSIGNAL */
-
   always_comb begin
     ctrl = '0;
     imm  = 32'd0;
@@ -171,6 +166,19 @@ module id_stage import rv32i_pkg::*; (
         imm = imm_i;
       end
 
+      7'b1100011: begin // Branches: BEQ/BNE/BLT/BGE/BLTU/BGEU
+        if (funct3 == 3'b010 || funct3 == 3'b011) begin
+          ctrl.illegal = 1'b1;              // reserved funct3 -> illegal (matches golden_model.py)
+        end else begin
+          ctrl.is_branch     = 1'b1;
+          ctrl.branch_funct3 = funct3;
+          ctrl.opa_sel       = OP_A_PC;     // target = PC + imm_b (avoids the OP_A_RS1 trap)
+          ctrl.opb_sel       = OP_B_IMM;
+          ctrl.alu_op        = ALU_ADD;     // alu_result = branch target (debug only; reg_write stays 0)
+          imm = imm_b;
+        end
+      end
+
       7'b1110011: begin // SYSTEM (EBREAK = halt; ECALL arrives in Phase 2)
         if (instr == 32'h0010_0073) begin
           ctrl.is_ebreak = 1'b1;
@@ -183,8 +191,6 @@ module id_stage import rv32i_pkg::*; (
       end
 
       default: begin
-        // Phase 2: Add 7'b1100011 (Branches: BEQ/BNE/BLT/BGE/BLTU/BGEU)
-        // using imm_b, ctrl.is_branch = 1'b1, and ctrl.branch_funct3 = funct3.
         ctrl.illegal = 1'b1;
       end
     endcase
