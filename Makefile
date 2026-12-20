@@ -9,6 +9,9 @@ SIM_BIN    = $(BUILD_DIR)/V$(TOP_MODULE)
 
 PROGRAM    ?= tb/programs/sample_hazards.s
 MAX_CYCLES ?= 1000
+# Optional: make test PROGRAM=... TRAP_VECTOR=0x100  (RTL handler address is fixed at 0x100)
+TRAP_VECTOR ?=
+TRAP_ARG     = $(if $(TRAP_VECTOR),--trap-vector $(TRAP_VECTOR),)
 
 # List rv32i_pkg.sv first so all modules see shared types
 RTL_SRCS = rtl/rv32i_pkg.sv \
@@ -46,7 +49,7 @@ $(SIM_BIN): $(RTL_SRCS) $(TB_SRCS)
 	$(VERILATOR) $(VFLAGS) $(RTL_SRCS) $(TB_SRCS)
 
 test: build
-	$(PYTHON) sw/run_test.py $(PROGRAM) --sim $(SIM_BIN) --max-cycles $(MAX_CYCLES)
+	$(PYTHON) sw/run_test.py $(PROGRAM) --sim $(SIM_BIN) --max-cycles $(MAX_CYCLES) $(TRAP_ARG)
 
 assemble:
 	$(PYTHON) sw/asm.py $(PROGRAM)
