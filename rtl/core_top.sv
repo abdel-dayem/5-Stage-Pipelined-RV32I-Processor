@@ -16,12 +16,25 @@ module core_top import rv32i_pkg::*; (
   logic        jump_taken_ex;
   logic [31:0] jump_target_ex;
 
+  // ---- Phase 2: exception / redirect plumbing ----
+  localparam logic [31:0] TRAP_VECTOR = 32'h0000_0100;
+  logic        trap_mem;          // precise exception in MEM (driven in the MEM section)
+  logic        redirect_valid;    // MEM trap OR EX jump/branch -> redirect PC, flush front end
+  logic [31:0] redirect_target;
+  // Priority: MEM trap (oldest instruction) > EX jump/branch
+  // Misaligned jump/branch target (no C extension: target[1:0] must be 00).
+  // The jump itself still retires (matches golden_model.py); PC goes to the trap vector.
+  logic        ex_target_misaligned;
+  assign ex_target_misaligned = jump_taken_ex && (jump_target_ex[1:0] != 2'b00);
+  assign redirect_valid  = trap_mem || jump_taken_ex;
+  assign redirect_target = (trap_mem || ex_target_misaligned) ? TRAP_VECTOR : jump_target_ex;
+
   if_stage if_stage_inst (
       .clk           (clk),
       .rst_n         (rst_n),
       .stall         (stall_if),
-      .pc_sel_jump   (jump_taken_ex),
-      .pc_jump_target(jump_target_ex),
+      .pc_sel_jump   (redirect_valid),
+      .pc_jump_target(redirect_target),
       .pc_out        (if_pc),
       .instr_out     (if_instr)
   );
@@ -35,7 +48,7 @@ module core_top import rv32i_pkg::*; (
       ifid_valid_q <= 1'b0;
       ifid_pc_q    <= 32'd0;
       ifid_instr_q <= 32'h0000_0013; // NOP
-    end else if (jump_taken_ex) begin
+    end else if (redirect_valid) begin
       ifid_valid_q <= 1'b0;
       ifid_pc_q    <= 32'd0;
       ifid_instr_q <= 32'h0000_0013;
@@ -87,7 +100,7 @@ module core_top import rv32i_pkg::*; (
       idex_rs1_addr_q <= 5'd0;
       idex_rs2_addr_q <= 5'd0;
       idex_rd_addr_q  <= 5'd0;
-    end else if (jump_taken_ex || bubble_ex) begin
+    end else if (redirect_valid || bubble_ex) begin
       idex_valid_q    <= 1'b0;
       idex_ctrl_q     <= '0;
       idex_pc_q       <= 32'd0;
@@ -148,6 +161,13 @@ module core_top import rv32i_pkg::*; (
       exmem_store_data_q <= 32'd0;
       exmem_pc4_q        <= 32'd0;
       exmem_rd_addr_q    <= 5'd0;
+    end else if (trap_mem) begin
+      exmem_valid_q      <= 1'b0;
+      exmem_ctrl_q       <= '0;
+      exmem_alu_result_q <= 32'd0;
+      exmem_store_data_q <= 32'd0;
+      exmem_pc4_q        <= 32'd0;
+      exmem_rd_addr_q    <= 5'd0;
     end else begin
       exmem_valid_q      <= idex_valid_q;
       exmem_ctrl_q       <= idex_ctrl_q;
@@ -161,9 +181,43 @@ module core_top import rv32i_pkg::*; (
   // ================= MEM =================
   logic [31:0] mem_rdata;
 
+  // ---------- Precise exception detection (MEM stage) ----------
+  // mcause: 2 = illegal, 4 = load misaligned, 6 = store misaligned, 11 = ECALL
+  logic        mem_misaligned, exc_illegal, exc_ecall, exc_ld_mis, exc_st_mis;
+  logic [31:0] trap_cause, mepc_q, mcause_q;
+
+  assign mem_misaligned = ((exmem_ctrl_q.mem_size == 2'b01) &&  exmem_alu_result_q[0])
+                       || ((exmem_ctrl_q.mem_size == 2'b10) && (exmem_alu_result_q[1:0] != 2'b00));
+  assign exc_illegal = exmem_valid_q && exmem_ctrl_q.illegal;
+  assign exc_ecall   = exmem_valid_q && exmem_ctrl_q.is_ecall;
+  assign exc_ld_mis  = exmem_valid_q && exmem_ctrl_q.mem_read  && mem_misaligned;
+  assign exc_st_mis  = exmem_valid_q && exmem_ctrl_q.mem_write && mem_misaligned;
+  assign trap_mem    = exc_illegal || exc_ecall || exc_ld_mis || exc_st_mis;
+
+  always_comb begin
+    if      (exc_illegal) trap_cause = 32'd2;
+    else if (exc_ecall)   trap_cause = 32'd11;
+    else if (exc_ld_mis)  trap_cause = 32'd4;
+    else                  trap_cause = 32'd6;
+  end
+
+  // Debug-only trap CSRs (visible in GTKWave; not architecturally readable)
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mepc_q   <= 32'd0;
+      mcause_q <= 32'd0;
+    end else if (trap_mem) begin
+      mepc_q   <= exmem_pc4_q - 32'd4;
+      mcause_q <= trap_cause;
+    end else if (ex_target_misaligned) begin
+      mepc_q   <= jump_target_ex;   // the misaligned target (matches golden Trap.pc)
+      mcause_q <= 32'd0;            // 0 = instruction address misaligned
+    end
+  end
+
   mem_stage mem_stage_inst (
       .clk       (clk),
-      .valid     (exmem_valid_q),
+      .valid     (exmem_valid_q && !trap_mem), // no dmem write on a faulting store
       .ctrl      (exmem_ctrl_q),
       .alu_result(exmem_alu_result_q),
       .store_data(exmem_store_data_q),
@@ -188,7 +242,7 @@ module core_top import rv32i_pkg::*; (
       memwb_store_addr_q  <= 32'd0;
       memwb_store_data_q  <= 32'd0;
     end else begin
-      memwb_valid_q       <= exmem_valid_q;
+      memwb_valid_q       <= exmem_valid_q && !trap_mem;
       memwb_ctrl_q        <= exmem_ctrl_q;
       memwb_alu_result_q  <= exmem_alu_result_q;
       memwb_mem_rdata_q   <= mem_rdata;
