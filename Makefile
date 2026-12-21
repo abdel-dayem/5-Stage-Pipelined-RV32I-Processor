@@ -26,6 +26,7 @@ RTL_SRCS = rtl/rv32i_pkg.sv \
            rtl/wb_stage.sv \
            rtl/hazard_unit.sv \
            rtl/branch_predictor.sv \
+           rtl/slow_mem.sv \
            rtl/cache.sv \
            rtl/tlb.sv \
            rtl/core_top.sv
@@ -39,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov
 
 all: test
 
@@ -77,5 +78,52 @@ bp_unit:
 	verilator_coverage --annotate cov_annot --annotate-min 1 coverage.dat
 	@echo "Coverage annotated sources: cov_annot/  (lines marked '%' were never executed)"
 
+# ---- Phase 3 / Person 5: ideal memory vs slow memory (no cache) vs slow memory + cache ----
+MEM_PROGS ?= cache_spatial cache_temporal cache_conflict cache_subword cache_branch
+IDEAL_DIR   = obj_dir_ideal
+NOCACHE_DIR = obj_dir_nocache
+mem_compare: build
+	$(VERILATOR) $(VFLAGS) -GUSE_CACHE=0 -GMEM_LATENCY=1 --Mdir $(IDEAL_DIR)   $(RTL_SRCS) $(TB_SRCS)
+	$(VERILATOR) $(VFLAGS) -GUSE_CACHE=0 -GMEM_LATENCY=8 --Mdir $(NOCACHE_DIR) $(RTL_SRCS) $(TB_SRCS)
+	@for p in $(MEM_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  for m in "ideal:$(IDEAL_DIR)" "nocache:$(NOCACHE_DIR)" "cache:$(BUILD_DIR)"; do \
+	    echo "--- $$p [$${m%%:*}]"; \
+	    $(PYTHON) sw/run_test.py tb/programs/$$p.s --sim $${m#*:}/V$(TOP_MODULE) --max-cycles 20000 | grep -E "PASS|FAIL"; \
+	    ./$${m#*:}/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 | grep MEMSTATS; \
+	  done; \
+	done
+
+# ---- Phase 3 BONUS / Person 5: cache assertions are always on (--assert);
+#      functional coverage = `cover property` points inside cache.sv ----
+# Runs the unit test + all cache programs with coverage enabled and prints one table.
+CACHE_PROGS  ?= cache_spatial cache_temporal cache_conflict cache_subword cache_branch
+COV_DIR      = obj_dir_cov
+COV_UNIT_DIR = obj_dir_cov_unit
+COV_FLAGS    = --cc --exe --build --timing --assert --coverage -Wall --timescale 1ns/1ps \
+               -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM
+cache_cov:
+	rm -rf cov $(COV_DIR) $(COV_UNIT_DIR)
+	mkdir -p cov
+	$(VERILATOR) $(COV_FLAGS) --top-module tb_cache -CFLAGS "-DTOPNAME=Vtb_cache" --Mdir $(COV_UNIT_DIR) \
+	  rtl/dmem.sv rtl/slow_mem.sv rtl/cache.sv tb/tb_cache.sv tb/cov_main.cpp
+	./$(COV_UNIT_DIR)/Vtb_cache +COVFILE=cov/unit_test.dat | grep -E "tb_cache: (PASS|FAIL)"
+	$(VERILATOR) $(COV_FLAGS) --top-module $(TOP_MODULE) -CFLAGS "-DTOPNAME=V$(TOP_MODULE)" --Mdir $(COV_DIR) \
+	  $(RTL_SRCS) $(TB_SRCS) tb/cov_main.cpp
+	@for p in $(CACHE_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  ./$(COV_DIR)/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 +COVFILE=cov/$$p.dat | grep -E "EBREAK|%Error"; \
+	done
+	$(PYTHON) sw/cov_report.py cov/*.dat
+
+# ---- Phase 3 / Person 5: stand-alone cache unit test (tb/tb_cache.sv) ----
+CACHE_UNIT_DIR = obj_dir_cache
+cache_unit:
+	$(VERILATOR) --binary --timing --trace --assert -Wall --timescale 1ns/1ps \
+	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+	  --top-module tb_cache --Mdir $(CACHE_UNIT_DIR) \
+	  rtl/dmem.sv rtl/slow_mem.sv rtl/cache.sv tb/tb_cache.sv
+	./$(CACHE_UNIT_DIR)/Vtb_cache
+
 clean:
-	rm -rf $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
