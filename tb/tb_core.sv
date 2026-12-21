@@ -4,13 +4,15 @@
 // ============================================================
 `timescale 1ns/1ps
 
-module tb_core;
+module tb_core #(
+    // Override with: verilator ... -GENABLE_DYNAMIC_BP=0  (static Always-Not-Taken baseline)
+    parameter bit ENABLE_DYNAMIC_BP = 1'b1
+);
 
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
-  // Override via Verilator -GENABLE_DYNAMIC_BP=0 for Static baseline
-  core_top dut (
+  core_top #(.ENABLE_DYNAMIC_BP(ENABLE_DYNAMIC_BP)) dut (
       .clk  (clk),
       .rst_n(rst_n)
   );
@@ -21,6 +23,7 @@ module tb_core;
   string  program_hex;
   int     max_cycles;
   int     cycle_count = 0;
+  string  mode_s = ENABLE_DYNAMIC_BP ? "dynamic" : "static";
 
   // Performance counters (stdout only — never written to retire_log.txt)
   int retired_instrs   = 0;
@@ -88,8 +91,8 @@ module tb_core;
         $fclose(trace_fd);
         $display("tb_core: EBREAK retired at PC=0x%08h after %0d cycles (%s)",
                  retire_pc, cycle_count, program_hex);
-        $display("STATS: cycles=%0d retired=%0d CPI=%0.2f branches=%0d taken=%0d mispreds=%0d mispred_rate=%0.2f%%",
-                 cycle_count, final_retired, cpi, total_branches, taken_branches, mispredict_count, mispred_rate);
+        $display("STATS: mode=%0s cycles=%0d retired=%0d CPI=%0.2f branches=%0d taken=%0d mispreds=%0d mispred_rate=%0.2f%%",
+                 mode_s, cycle_count, final_retired, cpi, total_branches, taken_branches, mispredict_count, mispred_rate);
         $finish;
       end else if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
         $fdisplay(trace_fd, "%08h R %0d %08h",

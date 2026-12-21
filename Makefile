@@ -39,7 +39,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean
+.PHONY: all build test assemble clean bp_compare bp_unit
 
 all: test
 
@@ -54,5 +54,25 @@ test: build
 assemble:
 	$(PYTHON) sw/asm.py $(PROGRAM)
 
+# ---- Phase 2 / Person 4: static vs dynamic predictor comparison ----
+BP_PROGS ?= sample_branch bp_loop bp_nested bp_alias
+STATIC_DIR = obj_dir_static
+bp_compare: build
+	$(VERILATOR) $(VFLAGS) -GENABLE_DYNAMIC_BP=0 --Mdir $(STATIC_DIR) $(RTL_SRCS) $(TB_SRCS)
+	@for p in $(BP_PROGS); do \
+	  for m in "static:$(STATIC_DIR)" "dynamic:$(BUILD_DIR)"; do \
+	    echo "--- $$p [$${m%%:*}]"; \
+	    $(PYTHON) sw/run_test.py tb/programs/$$p.s --sim $${m#*:}/V$(TOP_MODULE) --max-cycles 5000 | grep -E "STATS|PASS|FAIL"; \
+	  done; \
+	done
+
+# ---- Predictor unit test + functional coverage counters (printed + closure-checked in tb_bp) ----
+BP_UNIT_DIR = obj_dir_bp
+bp_unit:
+	$(VERILATOR) --binary --timing --trace --assert -Wall --timescale 1ns/1ps \
+	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+	  --top-module tb_bp --Mdir $(BP_UNIT_DIR) rtl/rv32i_pkg.sv rtl/branch_predictor.sv tb/tb_bp.sv
+	./$(BP_UNIT_DIR)/Vtb_bp
+
 clean:
-	rm -rf $(BUILD_DIR) *.vcd retire_log.txt golden_log.txt
+	rm -rf $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) *.vcd retire_log.txt golden_log.txt
