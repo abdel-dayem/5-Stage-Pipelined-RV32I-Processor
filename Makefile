@@ -26,6 +26,7 @@ RTL_SRCS = rtl/rv32i_pkg.sv \
            rtl/wb_stage.sv \
            rtl/hazard_unit.sv \
            rtl/branch_predictor.sv \
+           rtl/slow_mem.sv \
            rtl/cache.sv \
            rtl/tlb.sv \
            rtl/core_top.sv
@@ -39,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit
 
 all: test
 
@@ -77,5 +78,14 @@ bp_unit:
 	verilator_coverage --annotate cov_annot --annotate-min 1 coverage.dat
 	@echo "Coverage annotated sources: cov_annot/  (lines marked '%' were never executed)"
 
+# ---- Phase 3 / Person 5: stand-alone cache unit test (tb/tb_cache.sv) ----
+CACHE_UNIT_DIR = obj_dir_cache
+cache_unit:
+	$(VERILATOR) --binary --timing --trace --assert -Wall --timescale 1ns/1ps \
+	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+	  --top-module tb_cache --Mdir $(CACHE_UNIT_DIR) \
+	  rtl/dmem.sv rtl/slow_mem.sv rtl/cache.sv tb/tb_cache.sv
+	./$(CACHE_UNIT_DIR)/Vtb_cache
+
 clean:
-	rm -rf $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
