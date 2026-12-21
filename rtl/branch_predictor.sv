@@ -43,15 +43,8 @@ module branch_predictor #(
   logic btb_hit;
   assign btb_hit = btb_valid[fetch_idx] && (btb_tag[fetch_idx] == fetch_tag);
 
-  always_comb begin
-    if (ENABLE_DYNAMIC_BP && btb_hit && bht[fetch_idx][1]) begin
-      pred_taken  = 1'b1;
-      pred_target = btb_target[fetch_idx];
-    end else begin
-      pred_taken  = 1'b0;
-      pred_target = fetch_pc + 32'd4;
-    end
-  end
+  assign pred_taken  = ENABLE_DYNAMIC_BP && btb_hit && bht[fetch_idx][1];
+  assign pred_target = pred_taken ? btb_target[fetch_idx] : (fetch_pc + 32'd4);
 
   // Synchronous Update from EX stage (Async Active-Low Reset for Verilator)
   always_ff @(posedge clk or negedge rst_n) begin
