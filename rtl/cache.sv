@@ -248,4 +248,162 @@ module cache #(
     end
   end
 
+  // ============================================================
+  // BONUS (Person 5): assertions + functional coverage for the cache
+  // ============================================================
+`ifndef SYNTHESIS
+  // ---------- bookkeeping used only by the checks below ----------
+  logic [31:0]         done_cnt_q;        // requests completed so far
+  logic                blocked_q;         // last cycle: request present but not ready
+  logic                prev_we_q, prev_unsigned_q;
+  logic [31:0]         prev_addr_q, prev_wdata_q;
+  logic [1:0]          prev_size_q;
+  logic [31:0]         fill_cycles_q;     // cycles spent in the current fill
+  logic [NUM_SETS-1:0] sets_touched_q;    // which sets were accessed at least once
+  logic                was_replay_q;      // last cycle was the replay of a miss
+  logic                last_cmiss_ok_q;   // the previous conflict miss ...
+  logic [IDX_W-1:0]    last_cmiss_idx_q;  // ... was on this set
+  logic                st_miss_ok_q;      // a store missed (no-write-allocate) on this line
+  logic [TAG_W-1:0]    st_miss_tag_q;
+  logic [IDX_W-1:0]    st_miss_idx_q;
+
+  // coverage is only sampled once reset is over
+  logic cov_en_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) cov_en_q <= 1'b0;
+    else        cov_en_q <= 1'b1;
+  end
+
+  // one-cycle "events" (pre-edge values: what happens at the coming clock edge)
+  logic ev_load, ev_load_hit, ev_load_miss, ev_cold_miss, ev_conflict_miss, ev_replay_hit;
+  logic ev_store_done, ev_store_hit, ev_store_miss, ev_fill_done;
+
+  assign ev_load          = (state_q == S_IDLE) && req_valid && !req_we;
+  assign ev_load_hit      = ev_load && hit && !fill_done_q;
+  assign ev_load_miss     = ev_load && !hit;
+  assign ev_cold_miss     = ev_load_miss && !valid_arr[req_idx];
+  assign ev_conflict_miss = ev_load_miss &&  valid_arr[req_idx];
+  assign ev_replay_hit    = ev_load && hit && fill_done_q;
+  assign ev_store_done    = (state_q == S_IDLE) && req_valid && req_we && mem_resp_ready;
+  assign ev_store_hit     = ev_store_done &&  hit;
+  assign ev_store_miss    = ev_store_done && !hit;
+  assign ev_fill_done     = (state_q == S_FILL) && mem_resp_ready && (fill_word_q == LAST_WORD);
+
+  logic [31:0] cnt_sum;
+  assign cnt_sum = load_hit_cnt + load_miss_cnt + store_hit_cnt + store_miss_cnt;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      done_cnt_q       <= 32'd0;
+      blocked_q        <= 1'b0;
+      prev_we_q        <= 1'b0;
+      prev_unsigned_q  <= 1'b0;
+      prev_addr_q      <= 32'd0;
+      prev_wdata_q     <= 32'd0;
+      prev_size_q      <= 2'd0;
+      fill_cycles_q    <= 32'd0;
+      sets_touched_q   <= '0;
+      was_replay_q     <= 1'b0;
+      last_cmiss_ok_q  <= 1'b0;
+      last_cmiss_idx_q <= '0;
+      st_miss_ok_q     <= 1'b0;
+      st_miss_tag_q    <= '0;
+      st_miss_idx_q    <= '0;
+    end else begin
+      // ------------------------- assertions -------------------------
+      // A1: while a line is being fetched the cache never answers.
+      assert (!(state_q == S_FILL && resp_ready))
+        else $error("[P5 ASSERT A1] resp_ready asserted during S_FILL");
+
+      // A2: a half-filled line is never valid (it could hit with wrong data).
+      assert (state_q != S_FILL || !valid_arr[fill_idx_q])
+        else $error("[P5 ASSERT A2] line %0d is valid while it is still being filled", fill_idx_q);
+
+      // A3: request stability. A request that was not answered must be presented
+      //     unchanged in the next cycle (the pipeline must really be frozen).
+      if (blocked_q) begin
+        assert (req_valid && req_addr == prev_addr_q && req_we == prev_we_q &&
+                req_size == prev_size_q && req_unsigned == prev_unsigned_q &&
+                (!req_we || req_wdata == prev_wdata_q))
+          else $error("[P5 ASSERT A3] request changed while it was still waiting (addr %08h -> %08h)",
+                      prev_addr_q, req_addr);
+      end
+
+      // A4: memory traffic is only what the policy allows:
+      //     reads only while filling, writes only for stores (write-through).
+      assert (!(mem_req_valid && !mem_req_we) || state_q == S_FILL)
+        else $error("[P5 ASSERT A4] memory READ outside of a line fill");
+      assert (!(mem_req_valid && mem_req_we) || (state_q == S_IDLE && req_valid && req_we))
+        else $error("[P5 ASSERT A4] memory WRITE that is not a CPU store");
+
+      // A5: every request is counted exactly once. (A miss is counted one request
+      //     ahead: from the miss until its replay completes, counters = completed + 1.)
+      assert (cnt_sum == done_cnt_q + ((state_q == S_FILL || fill_done_q) ? 32'd1 : 32'd0))
+        else $error("[P5 ASSERT A5] counters (%0d) disagree with completed requests (%0d)", cnt_sum, done_cnt_q);
+
+      // A6: bounded latency. A line fill must finish (no deadlock in the FSM).
+      assert (fill_cycles_q < 32'd10000)
+        else $error("[P5 ASSERT A6] line fill did not finish within 10000 cycles");
+
+      // ----------------------- bookkeeping -----------------------
+      if (req_valid && resp_ready) done_cnt_q <= done_cnt_q + 32'd1;
+      blocked_q       <= req_valid && !resp_ready;
+      prev_we_q       <= req_we;
+      prev_unsigned_q <= req_unsigned;
+      prev_addr_q     <= req_addr;
+      prev_wdata_q    <= req_wdata;
+      prev_size_q     <= req_size;
+      fill_cycles_q   <= (state_q == S_FILL) ? fill_cycles_q + 32'd1 : 32'd0;
+      if (req_valid) sets_touched_q[req_idx] <= 1'b1;
+      was_replay_q    <= ev_replay_hit;
+
+      if (ev_conflict_miss) begin
+        last_cmiss_ok_q  <= 1'b1;
+        last_cmiss_idx_q <= req_idx;
+      end
+      if (ev_store_miss) begin
+        st_miss_ok_q  <= 1'b1;
+        st_miss_tag_q <= req_tag;
+        st_miss_idx_q <= req_idx;
+      end
+    end
+  end
+
+  // ---------------- functional coverage (cover property) ----------------
+  // Collected with `--coverage --coverage-user`; see `make cache_cov`.
+  cov_load_hit:        cover property (@(posedge clk) cov_en_q && ev_load_hit);
+  cov_load_miss_cold:  cover property (@(posedge clk) cov_en_q && ev_cold_miss);
+  cov_load_miss_evict: cover property (@(posedge clk) cov_en_q && ev_conflict_miss);
+  cov_replay_hit:      cover property (@(posedge clk) cov_en_q && ev_replay_hit);
+  cov_fill_complete:   cover property (@(posedge clk) cov_en_q && ev_fill_done);
+  cov_store_hit:       cover property (@(posedge clk) cov_en_q && ev_store_hit);
+  cov_store_miss:      cover property (@(posedge clk) cov_en_q && ev_store_miss);
+
+  cov_store_hit_sb:    cover property (@(posedge clk) cov_en_q && ev_store_hit && req_size == 2'b00);
+  cov_store_hit_sh:    cover property (@(posedge clk) cov_en_q && ev_store_hit && req_size == 2'b01);
+  cov_store_hit_sw:    cover property (@(posedge clk) cov_en_q && ev_store_hit && req_size == 2'b10);
+
+  cov_load_lb:         cover property (@(posedge clk) cov_en_q && ev_load_hit && req_size == 2'b00 && !req_unsigned);
+  cov_load_lbu:        cover property (@(posedge clk) cov_en_q && ev_load_hit && req_size == 2'b00 &&  req_unsigned);
+  cov_load_lh:         cover property (@(posedge clk) cov_en_q && ev_load_hit && req_size == 2'b01 && !req_unsigned);
+  cov_load_lhu:        cover property (@(posedge clk) cov_en_q && ev_load_hit && req_size == 2'b01 &&  req_unsigned);
+  cov_load_lw:         cover property (@(posedge clk) cov_en_q && ev_load_hit && req_size == 2'b10);
+
+  cov_hit_word0:       cover property (@(posedge clk) cov_en_q && ev_load_hit && req_woff == WOFF_W'(0));
+  cov_hit_word1:       cover property (@(posedge clk) cov_en_q && ev_load_hit && req_woff == WOFF_W'(1));
+  cov_hit_word2:       cover property (@(posedge clk) cov_en_q && ev_load_hit && req_woff == WOFF_W'(2));
+  cov_hit_word3:       cover property (@(posedge clk) cov_en_q && ev_load_hit && req_woff == WOFF_W'(3));
+
+  // two evictions in a row on the same set = conflict thrashing
+  cov_thrash_same_set: cover property (@(posedge clk) cov_en_q &&
+                         ev_conflict_miss && last_cmiss_ok_q && last_cmiss_idx_q == req_idx);
+  // a miss right after the replay of the previous miss (back-to-back misses)
+  cov_miss_after_miss: cover property (@(posedge clk) cov_en_q && ev_load_miss && was_replay_q);
+  // no-write-allocate: a store missed, and the next load of that line misses too
+  cov_no_write_alloc:  cover property (@(posedge clk) cov_en_q &&
+                         ev_load_miss && st_miss_ok_q && st_miss_tag_q == req_tag && st_miss_idx_q == req_idx);
+  // every one of the sets was used at least once
+  cov_all_sets_used:   cover property (@(posedge clk) cov_en_q && &sets_touched_q);
+`endif
+
 endmodule : cache

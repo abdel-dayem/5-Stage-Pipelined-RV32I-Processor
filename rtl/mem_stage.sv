@@ -79,6 +79,28 @@ module mem_stage import rv32i_pkg::*; #(
       );
 
       assign mem_stall = req_valid && !c_ready;
+
+`ifndef SYNTHESIS
+      // BONUS (Person 5), A7: the cache is always coherent with memory.
+      // Write-through means every valid cache word must equal the word in memory.
+      always_ff @(posedge clk or negedge rst_n) begin
+        if (rst_n) begin
+          for (int s = 0; s < 16; s++) begin
+            if (cache_inst.valid_arr[s]) begin
+              for (int w = 0; w < 4; w++) begin
+                logic [31:0] a, m;
+                a = {cache_inst.tag_arr[s], 4'(s), 2'(w), 2'b00};
+                m = {slow_mem_inst.dmem_inst.mem[a[13:0] + 14'd3], slow_mem_inst.dmem_inst.mem[a[13:0] + 14'd2],
+                     slow_mem_inst.dmem_inst.mem[a[13:0] + 14'd1], slow_mem_inst.dmem_inst.mem[a[13:0]]};
+                assert (cache_inst.data_arr[s][w] == m)
+                  else $error("[P5 ASSERT A7] cache set %0d word %0d (addr %08h) = %08h but memory has %08h",
+                              s, w, a, cache_inst.data_arr[s][w], m);
+              end
+            end
+          end
+        end
+      end
+`endif
     end else begin : g_nocache
       logic s_ready;
 

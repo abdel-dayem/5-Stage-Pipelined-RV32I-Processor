@@ -414,4 +414,42 @@ module core_top import rv32i_pkg::*; #(
   end
 `endif
 
+  // ===== PERSON 5 (BONUS): memory-stall assertions =====
+`ifndef SYNTHESIS
+  logic mem_stall_q;
+  logic [31:0] mem_stall_cnt_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      mem_stall_q <= 1'b0;
+    end else begin
+      mem_stall_q <= mem_stall;
+
+      // A8: an unfinished memory access must never retire: the cycle after a
+      //     stall cycle MEM/WB holds a bubble (no double retirement).
+      assert (!mem_stall_q || !memwb_valid_q)
+        else $error("[P5 ASSERT A8] instruction retired right after a MEM stall cycle");
+
+      // A9: a trap and a memory stall never happen together
+      //     (a trapping access is never sent to the cache).
+      assert (!(mem_stall && trap_mem))
+        else $error("[P5 ASSERT A9] mem_stall and trap_mem in the same cycle");
+
+      // A10: no EX redirect (misprediction) is taken while MEM is stalled:
+      //      the front end must stay frozen.
+      assert (!(mem_stall && redirect_valid))
+        else $error("[P5 ASSERT A10] PC redirect during a MEM stall");
+
+      // A11: bounded stall. The MEM stage must not stay stalled forever.
+      assert (!mem_stall_q || !mem_stall || mem_stall_cnt_q < 32'd10000)
+        else $error("[P5 ASSERT A11] MEM stalled for more than 10000 cycles");
+    end
+  end
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)         mem_stall_cnt_q <= 32'd0;
+    else if (mem_stall) mem_stall_cnt_q <= mem_stall_cnt_q + 32'd1;
+    else                mem_stall_cnt_q <= 32'd0;
+  end
+`endif
+
 endmodule : core_top
