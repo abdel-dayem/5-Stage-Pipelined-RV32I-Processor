@@ -7,7 +7,10 @@
 // rename those signals without updating tb/tb_core.sv.
 // ============================================================
 module core_top import rv32i_pkg::*; #(
-    parameter bit ENABLE_DYNAMIC_BP = 1'b1
+    parameter bit ENABLE_DYNAMIC_BP = 1'b1,
+    parameter int USE_CACHE         = 1,     // Phase 3: data cache on(1)/off(0)
+    parameter int MEM_LATENCY       = 8,     // backing memory latency (1 = ideal)
+    parameter int MEM_BURST         = 1      // latency of the following words of a line fill
 )(
     input logic clk,
     input logic rst_n
@@ -29,13 +32,20 @@ module core_top import rv32i_pkg::*; #(
   // ---- Phase 2: exception / redirect plumbing ----
   localparam logic [31:0] TRAP_VECTOR = 32'h0000_0100;
   logic        trap_mem;          // precise exception in MEM (driven in the MEM section)
+  // Phase 3: the MEM stage is waiting for memory (cache miss / slow store).
+  // While it is 1 everything up to and including MEM is frozen and MEM/WB gets a bubble.
+  logic        mem_stall;
+  logic [31:0] ex_rs1_fwd, ex_rs2_fwd;   // EX operands after forwarding
+  logic [31:0] mem_ld_hit_cnt, mem_ld_miss_cnt, mem_st_hit_cnt, mem_st_miss_cnt;
   logic        redirect_valid;    // MEM trap OR EX mispredict/misaligned -> redirect PC, flush front end
   logic [31:0] redirect_target;
   // Misaligned jump/branch target (no C extension: target[1:0] must be 00).
   // Kept independent of mispredict so misaligned BTB targets still trap.
   logic        ex_target_misaligned;
   assign ex_target_misaligned = jump_taken_ex && (jump_target_ex[1:0] != 2'b00);
-  assign redirect_valid       = trap_mem || mispredict_ex || ex_target_misaligned;
+  // An EX redirect is ignored while MEM is stalled: the EX instruction is frozen
+  // and will redirect when the stall ends. (trap_mem and mem_stall never overlap.)
+  assign redirect_valid       = trap_mem || ((mispredict_ex || ex_target_misaligned) && !mem_stall);
   assign redirect_target      = (trap_mem || ex_target_misaligned) ? TRAP_VECTOR : recover_target_ex;
 
   branch_predictor #(
@@ -56,7 +66,7 @@ module core_top import rv32i_pkg::*; #(
   if_stage if_stage_inst (
       .clk           (clk),
       .rst_n         (rst_n),
-      .stall         (stall_if),
+      .stall         (stall_if || mem_stall),
       .pc_sel_jump   (redirect_valid),
       .pc_jump_target(redirect_target),
       .pred_taken    (if_pred_taken),
@@ -84,7 +94,7 @@ module core_top import rv32i_pkg::*; #(
       ifid_instr_q       <= 32'h0000_0013;
       ifid_pred_taken_q  <= 1'b0;
       ifid_pred_target_q <= 32'd0;
-    end else if (!stall_id) begin
+    end else if (!(stall_id || mem_stall)) begin
       ifid_valid_q       <= 1'b1;
       ifid_pc_q          <= if_pc;
       ifid_instr_q       <= if_instr;
@@ -138,6 +148,11 @@ module core_top import rv32i_pkg::*; #(
       idex_rd_addr_q     <= 5'd0;
       idex_pred_taken_q  <= 1'b0;
       idex_pred_target_q <= 32'd0;
+    end else if (mem_stall) begin
+      // Freeze ID/EX, but keep the operands AFTER forwarding. Otherwise a value that was
+      // being forwarded from MEM/WB would be lost once MEM/WB turns into a bubble.
+      idex_rs1_q         <= ex_rs1_fwd;
+      idex_rs2_q         <= ex_rs2_fwd;
     end else if (redirect_valid || bubble_ex) begin
       idex_valid_q       <= 1'b0;
       idex_ctrl_q        <= '0;
@@ -187,11 +202,13 @@ module core_top import rv32i_pkg::*; #(
       .alu_result    (ex_alu_result),
       .store_data    (ex_store_data),
       .jump_target   (jump_target_ex),
-      .jump_taken    (jump_taken_ex)
+      .jump_taken    (jump_taken_ex),
+      .rs1_fwd_out   (ex_rs1_fwd),
+      .rs2_fwd_out   (ex_rs2_fwd)
   );
 
   // Branch prediction update & misprediction detection in EX
-  assign bp_update_en = idex_valid_q && idex_ctrl_q.is_branch && !trap_mem;
+  assign bp_update_en = idex_valid_q && idex_ctrl_q.is_branch && !trap_mem && !mem_stall;
   assign mispredict_ex = idex_valid_q && (
                            (jump_taken_ex != idex_pred_taken_q) ||
                            (jump_taken_ex && (jump_target_ex != idex_pred_target_q))
@@ -218,6 +235,8 @@ module core_top import rv32i_pkg::*; #(
       exmem_store_data_q <= 32'd0;
       exmem_pc4_q        <= 32'd0;
       exmem_rd_addr_q    <= 5'd0;
+    end else if (mem_stall) begin
+      // hold: the instruction in MEM is still waiting for memory
     end else begin
       exmem_valid_q      <= idex_valid_q;
       exmem_ctrl_q       <= idex_ctrl_q;
@@ -264,13 +283,23 @@ module core_top import rv32i_pkg::*; #(
     end
   end
 
-  mem_stage mem_stage_inst (
-      .clk       (clk),
-      .valid     (exmem_valid_q && !trap_mem),
-      .ctrl      (exmem_ctrl_q),
-      .alu_result(exmem_alu_result_q),
-      .store_data(exmem_store_data_q),
-      .mem_rdata (mem_rdata)
+  mem_stage #(
+      .USE_CACHE  (USE_CACHE),
+      .MEM_LATENCY(MEM_LATENCY),
+      .MEM_BURST  (MEM_BURST)
+  ) mem_stage_inst (
+      .clk        (clk),
+      .rst_n      (rst_n),
+      .valid      (exmem_valid_q && !trap_mem),
+      .ctrl       (exmem_ctrl_q),
+      .alu_result (exmem_alu_result_q),
+      .store_data (exmem_store_data_q),
+      .mem_rdata  (mem_rdata),
+      .mem_stall  (mem_stall),
+      .ld_hit_cnt (mem_ld_hit_cnt),
+      .ld_miss_cnt(mem_ld_miss_cnt),
+      .st_hit_cnt (mem_st_hit_cnt),
+      .st_miss_cnt(mem_st_miss_cnt)
   );
 
   // ============== MEM/WB register ==============
@@ -290,6 +319,10 @@ module core_top import rv32i_pkg::*; #(
       memwb_rd_addr_q     <= 5'd0;
       memwb_store_addr_q  <= 32'd0;
       memwb_store_data_q  <= 32'd0;
+    end else if (mem_stall) begin
+      // The MEM instruction has not finished: send a bubble down the pipe.
+      memwb_valid_q       <= 1'b0;
+      memwb_ctrl_q        <= '0;
     end else begin
       memwb_valid_q       <= exmem_valid_q && !trap_mem;
       memwb_ctrl_q        <= exmem_ctrl_q;

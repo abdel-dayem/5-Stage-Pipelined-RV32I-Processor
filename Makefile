@@ -40,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit cache_unit
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare
 
 all: test
 
@@ -78,6 +78,22 @@ bp_unit:
 	verilator_coverage --annotate cov_annot --annotate-min 1 coverage.dat
 	@echo "Coverage annotated sources: cov_annot/  (lines marked '%' were never executed)"
 
+# ---- Phase 3 / Person 5: ideal memory vs slow memory (no cache) vs slow memory + cache ----
+MEM_PROGS ?= cache_spatial cache_temporal cache_conflict cache_subword
+IDEAL_DIR   = obj_dir_ideal
+NOCACHE_DIR = obj_dir_nocache
+mem_compare: build
+	$(VERILATOR) $(VFLAGS) -GUSE_CACHE=0 -GMEM_LATENCY=1 --Mdir $(IDEAL_DIR)   $(RTL_SRCS) $(TB_SRCS)
+	$(VERILATOR) $(VFLAGS) -GUSE_CACHE=0 -GMEM_LATENCY=8 --Mdir $(NOCACHE_DIR) $(RTL_SRCS) $(TB_SRCS)
+	@for p in $(MEM_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  for m in "ideal:$(IDEAL_DIR)" "nocache:$(NOCACHE_DIR)" "cache:$(BUILD_DIR)"; do \
+	    echo "--- $$p [$${m%%:*}]"; \
+	    $(PYTHON) sw/run_test.py tb/programs/$$p.s --sim $${m#*:}/V$(TOP_MODULE) --max-cycles 20000 | grep -E "PASS|FAIL"; \
+	    ./$${m#*:}/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 | grep MEMSTATS; \
+	  done; \
+	done
+
 # ---- Phase 3 / Person 5: stand-alone cache unit test (tb/tb_cache.sv) ----
 CACHE_UNIT_DIR = obj_dir_cache
 cache_unit:
@@ -88,4 +104,4 @@ cache_unit:
 	./$(CACHE_UNIT_DIR)/Vtb_cache
 
 clean:
-	rm -rf $(CACHE_UNIT_DIR) $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt

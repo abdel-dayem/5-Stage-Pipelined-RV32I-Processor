@@ -6,13 +6,21 @@
 
 module tb_core #(
     // Override with: verilator ... -GENABLE_DYNAMIC_BP=0  (static Always-Not-Taken baseline)
-    parameter bit ENABLE_DYNAMIC_BP = 1'b1
+    parameter bit ENABLE_DYNAMIC_BP = 1'b1,
+    // Phase 3 memory configuration (override with -GUSE_CACHE=0 -GMEM_LATENCY=1 ...)
+    //   cache    : -GUSE_CACHE=1 -GMEM_LATENCY=8   (default)
+    //   no cache : -GUSE_CACHE=0 -GMEM_LATENCY=8
+    //   ideal    : -GUSE_CACHE=0 -GMEM_LATENCY=1
+    parameter int USE_CACHE   = 1,
+    parameter int MEM_LATENCY = 8,
+    parameter int MEM_BURST   = 1
 );
 
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
-  core_top #(.ENABLE_DYNAMIC_BP(ENABLE_DYNAMIC_BP)) dut (
+  core_top #(.ENABLE_DYNAMIC_BP(ENABLE_DYNAMIC_BP), .USE_CACHE(USE_CACHE),
+             .MEM_LATENCY(MEM_LATENCY), .MEM_BURST(MEM_BURST)) dut (
       .clk  (clk),
       .rst_n(rst_n)
   );
@@ -24,6 +32,8 @@ module tb_core #(
   int     max_cycles;
   int     cycle_count = 0;
   string  mode_s = ENABLE_DYNAMIC_BP ? "dynamic" : "static";
+  string  mem_s  = (USE_CACHE != 0) ? "cache" : (MEM_LATENCY == 1 ? "ideal" : "nocache");
+  int     mem_stall_cycles = 0;
 
   // Performance counters (stdout only — never written to retire_log.txt)
   int retired_instrs   = 0;
@@ -77,6 +87,12 @@ module tb_core #(
     end
   end
 
+  // Cycles the pipeline spent frozen waiting for memory
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n)             mem_stall_cycles <= 0;
+    else if (dut.mem_stall) mem_stall_cycles <= mem_stall_cycles + 1;
+  end
+
   always_ff @(posedge clk or negedge rst_n) begin
     if (!rst_n) begin
       retired_instrs <= 0;
@@ -93,6 +109,11 @@ module tb_core #(
                  retire_pc, cycle_count, program_hex);
         $display("STATS: mode=%0s cycles=%0d retired=%0d CPI=%0.2f branches=%0d taken=%0d mispreds=%0d mispred_rate=%0.2f%%",
                  mode_s, cycle_count, final_retired, cpi, total_branches, taken_branches, mispredict_count, mispred_rate);
+        $display("MEMSTATS: mem=%0s latency=%0d cycles=%0d CPI=%0.2f mem_stall_cycles=%0d load_hit=%0d load_miss=%0d load_hit_rate=%0.1f%% store_hit=%0d store_miss=%0d",
+                 mem_s, MEM_LATENCY, cycle_count, cpi, mem_stall_cycles,
+                 dut.mem_ld_hit_cnt, dut.mem_ld_miss_cnt,
+                 (dut.mem_ld_hit_cnt + dut.mem_ld_miss_cnt > 0) ? 100.0 * real'(dut.mem_ld_hit_cnt) / real'(dut.mem_ld_hit_cnt + dut.mem_ld_miss_cnt) : 0.0,
+                 dut.mem_st_hit_cnt, dut.mem_st_miss_cnt);
         $finish;
       end else if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
         $fdisplay(trace_fd, "%08h R %0d %08h",

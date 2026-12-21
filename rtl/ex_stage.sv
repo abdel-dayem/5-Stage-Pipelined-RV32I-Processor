@@ -20,7 +20,9 @@ module ex_stage import rv32i_pkg::*; (
     output logic [31:0] alu_result,
     output logic [31:0] store_data,
     output logic [31:0] jump_target,
-    output logic        jump_taken
+    output logic        jump_taken,
+    output logic [31:0] rs1_fwd_out,   // operands after forwarding (used to
+    output logic [31:0] rs2_fwd_out    // keep ID/EX correct during a MEM stall)
 );
 
   logic [31:0] rs1_fwd, rs2_fwd;
@@ -39,7 +41,9 @@ module ex_stage import rv32i_pkg::*; (
     endcase
   end
 
-  assign store_data = rs2_fwd;
+  assign store_data  = rs2_fwd;
+  assign rs1_fwd_out = rs1_fwd;
+  assign rs2_fwd_out = rs2_fwd;
 
   always_comb begin
     op_a = (ctrl.opa_sel == OP_A_PC)  ? pc  : rs1_fwd;
