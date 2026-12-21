@@ -38,13 +38,16 @@ def main():
     ap.add_argument("files", nargs="+")
     ap.add_argument("--strict", action="store_true")
     ap.add_argument("--module", default="cache")
+    ap.add_argument("--prefix", default="")
     args = ap.parse_args()
 
     totals = {}          # label -> total hits
     per_file = {}        # label -> {file: hits}
     for path in args.files:
         for module, label, count in parse(path):
-            if module != args.module:
+            if module.split("__", 1)[0] != args.module:
+                continue
+            if args.prefix and not label.startswith(args.prefix):
                 continue
             totals[label] = totals.get(label, 0) + count
             per_file.setdefault(label, {})

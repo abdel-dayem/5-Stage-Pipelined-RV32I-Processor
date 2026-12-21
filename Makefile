@@ -40,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov
 
 all: test
 
@@ -101,7 +101,7 @@ CACHE_PROGS  ?= cache_spatial cache_temporal cache_conflict cache_subword cache_
 COV_DIR      = obj_dir_cov
 COV_UNIT_DIR = obj_dir_cov_unit
 COV_FLAGS    = --cc --exe --build --timing --assert --coverage -Wall --timescale 1ns/1ps \
-               -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM
+               -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM -Wno-UNOPTFLAT
 cache_cov:
 	rm -rf cov $(COV_DIR) $(COV_UNIT_DIR)
 	mkdir -p cov
@@ -116,6 +116,19 @@ cache_cov:
 	done
 	$(PYTHON) sw/cov_report.py cov/*.dat
 
+# ---- Phase 1 BONUS / Person 2: hazard functional coverage (`cover property` in core_top.sv) ----
+HAZARD_PROGS ?= phase0_basic sample_hazards test_load_use lu_rs2_only lu_store_dep lu_pointer_chase lu_distance2 fwd_exmem fwd_memwb fwd_priority fwd_x0_protect fwd_store_jalr
+hazard_cov:
+	rm -rf cov_haz $(COV_DIR)
+	mkdir -p cov_haz
+	$(VERILATOR) $(COV_FLAGS) --top-module $(TOP_MODULE) -CFLAGS "-DTOPNAME=V$(TOP_MODULE)" --Mdir $(COV_DIR) \
+	  $(RTL_SRCS) $(TB_SRCS) tb/cov_main.cpp
+	@for p in $(HAZARD_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  ./$(COV_DIR)/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=5000 +COVFILE=cov_haz/$$p.dat | grep -E "EBREAK|%Error"; \
+	done
+	$(PYTHON) sw/cov_report.py cov_haz/*.dat --module core_top --prefix cov_haz_ --strict
+
 # ---- Phase 3 / Person 5: stand-alone cache unit test (tb/tb_cache.sv) ----
 CACHE_UNIT_DIR = obj_dir_cache
 cache_unit:
@@ -126,4 +139,4 @@ cache_unit:
 	./$(CACHE_UNIT_DIR)/Vtb_cache
 
 clean:
-	rm -rf $(CACHE_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov cov_haz $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
