@@ -412,6 +412,62 @@ module core_top import rv32i_pkg::*; #(
       end
     end
   end
+
+  // ===== PERSON 2 (BONUS): Hazard Functional Coverage (cover property) =====
+  // Collected with `--coverage`; run `make hazard_cov` (uses sw/cov_report.py --module core_top).
+  logic p2_cov_en_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) p2_cov_en_q <= 1'b0;
+    else        p2_cov_en_q <= 1'b1;
+  end
+
+  logic p2_cov_active;
+  assign p2_cov_active = p2_cov_en_q && !mem_stall;
+
+  // 1) Forwarding paths (no-fwd, EX/MEM, MEM/WB, simultaneous both & mixed)
+  cov_haz_no_fwd:          cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_a_sel == 2'b00) && (fwd_b_sel == 2'b00));
+  cov_haz_fwd_exmem_rs1:   cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_a_sel == 2'b01));
+  cov_haz_fwd_exmem_rs2:   cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_b_sel == 2'b01));
+  cov_haz_fwd_memwb_rs1:   cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_a_sel == 2'b10));
+  cov_haz_fwd_memwb_rs2:   cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_b_sel == 2'b10));
+  cov_haz_fwd_both_exmem:  cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_a_sel == 2'b01) && (fwd_b_sel == 2'b01));
+  cov_haz_fwd_both_memwb:  cover property (@(posedge clk) p2_cov_active && idex_valid_q && (fwd_a_sel == 2'b10) && (fwd_b_sel == 2'b10));
+  cov_haz_fwd_mixed:       cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           (((fwd_a_sel == 2'b01) && (fwd_b_sel == 2'b10)) ||
+                                            ((fwd_a_sel == 2'b10) && (fwd_b_sel == 2'b01))));
+
+  // 2) Double RAW hazard priority (EX/MEM beats MEM/WB on same rd != 0)
+  cov_haz_priority_rs1:    cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           exmem_valid_q && exmem_ctrl_q.reg_write &&
+                                           memwb_valid_q && memwb_ctrl_q.reg_write &&
+                                           (exmem_rd_addr_q != 5'd0) &&
+                                           (exmem_rd_addr_q == memwb_rd_addr_q) &&
+                                           (exmem_rd_addr_q == idex_rs1_addr_q) && (fwd_a_sel == 2'b01));
+  cov_haz_priority_rs2:    cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           exmem_valid_q && exmem_ctrl_q.reg_write &&
+                                           memwb_valid_q && memwb_ctrl_q.reg_write &&
+                                           (exmem_rd_addr_q != 5'd0) &&
+                                           (exmem_rd_addr_q == memwb_rd_addr_q) &&
+                                           (exmem_rd_addr_q == idex_rs2_addr_q) && (fwd_b_sel == 2'b01));
+
+  // 3) x0 protection & special consumer forwarding (store data, JALR target)
+  cov_haz_x0_fwd_blocked:  cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           ((exmem_valid_q && exmem_ctrl_q.reg_write && (exmem_rd_addr_q == 5'd0)) ||
+                                            (memwb_valid_q && memwb_ctrl_q.reg_write && (memwb_rd_addr_q == 5'd0))) &&
+                                           (((idex_rs1_addr_q == 5'd0) && (fwd_a_sel == 2'b00)) ||
+                                            ((idex_rs2_addr_q == 5'd0) && (fwd_b_sel == 2'b00))));
+  cov_haz_fwd_store_data:  cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           idex_ctrl_q.mem_write && (fwd_b_sel != 2'b00));
+  cov_haz_fwd_jalr_target: cover property (@(posedge clk) p2_cov_active && idex_valid_q &&
+                                           idex_ctrl_q.is_jump && (idex_ctrl_q.opa_sel == OP_A_RS1) && (fwd_a_sel != 2'b00));
+
+  // 4) Load-use hazard stalling (rs1, rs2, and x0 non-stall protection)
+  cov_haz_lu_stall_rs1:    cover property (@(posedge clk) p2_cov_active && stall_if && stall_id && bubble_ex &&
+                                           idex_valid_q && idex_ctrl_q.mem_read && (idex_rd_addr_q == id_rs1_addr));
+  cov_haz_lu_stall_rs2:    cover property (@(posedge clk) p2_cov_active && stall_if && stall_id && bubble_ex &&
+                                           idex_valid_q && idex_ctrl_q.mem_read && (idex_rd_addr_q == id_rs2_addr));
+  cov_haz_lu_x0_nostall:   cover property (@(posedge clk) p2_cov_active && idex_valid_q && idex_ctrl_q.mem_read &&
+                                           (idex_rd_addr_q == 5'd0) && !stall_if && !bubble_ex);
 `endif
 
   // ===== PERSON 5 (BONUS): memory-stall assertions =====
