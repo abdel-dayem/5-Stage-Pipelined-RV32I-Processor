@@ -118,6 +118,15 @@ module tb_bp;
     repeat (3) @(posedge clk); #1;
     check("T9 no update when update_en=0", 32'h20, 1'b1, 32'h90);
 
+    // T11: high PCs exercise the upper tag bits (same index 0x04, different tags)
+    do_update(32'h8000_0010, 1'b1, 32'h8000_0100);
+    do_update(32'h4000_0010, 1'b1, 32'h4000_0200);
+    check("T11 high PC tag A miss after overwrite", 32'h8000_0010, 1'b0, 32'h8000_0014);
+    check("T11 high PC tag B hit", 32'h4000_0010, 1'b1, 32'h4000_0200);
+    do_update(32'hF000_0FFC, 1'b1, 32'hF000_0000);
+    do_update(32'hF000_0FFC, 1'b1, 32'hF000_0000);
+    check("T11 top-of-range PC", 32'hF000_0FFC, 1'b1, 32'hF000_0000);
+
     // Snapshot coverage BEFORE the reset test (reset clears the counters)
     c00=dut_dyn.cov_state_00; c01=dut_dyn.cov_state_01; c10=dut_dyn.cov_state_10; c11=dut_dyn.cov_state_11;
     csu=dut_dyn.cov_sat_up; csd=dut_dyn.cov_sat_dn; chit=dut_dyn.cov_btb_hit; cmiss=dut_dyn.cov_btb_miss; cow=dut_dyn.cov_btb_overwrite;

@@ -69,10 +69,13 @@ bp_compare: build
 # ---- Predictor unit test + functional coverage counters (printed + closure-checked in tb_bp) ----
 BP_UNIT_DIR = obj_dir_bp
 bp_unit:
-	$(VERILATOR) --binary --timing --trace --assert -Wall --timescale 1ns/1ps \
+	$(VERILATOR) --cc --exe --build --timing --trace --assert --coverage -Wall --timescale 1ns/1ps \
 	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
-	  --top-module tb_bp --Mdir $(BP_UNIT_DIR) rtl/rv32i_pkg.sv rtl/branch_predictor.sv tb/tb_bp.sv
+	  --top-module tb_bp --Mdir $(BP_UNIT_DIR) \
+	  rtl/rv32i_pkg.sv rtl/branch_predictor.sv tb/tb_bp.sv tb/bp_main.cpp
 	./$(BP_UNIT_DIR)/Vtb_bp
+	verilator_coverage --annotate cov_annot --annotate-min 1 coverage.dat
+	@echo "Coverage annotated sources: cov_annot/  (lines marked '%' were never executed)"
 
 clean:
-	rm -rf $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) *.vcd retire_log.txt golden_log.txt
+	rm -rf $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
