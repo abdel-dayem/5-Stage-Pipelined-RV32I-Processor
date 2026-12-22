@@ -10,7 +10,11 @@ module core_top import rv32i_pkg::*; #(
     parameter bit ENABLE_DYNAMIC_BP = 1'b1,
     parameter int USE_CACHE         = 1,     // Phase 3: data cache on(1)/off(0)
     parameter int MEM_LATENCY       = 8,     // backing memory latency (1 = ideal)
-    parameter int MEM_BURST         = 1      // latency of the following words of a line fill
+    parameter int MEM_BURST         = 1,     // latency of the following words of a line fill
+    parameter int USE_TLB           = 1,     // Phase 3: data TLB on(1)/off(0)
+    parameter int TLB_ENTRIES       = 4,     // Phase 3: fully-associative TLB entries (4..8)
+    parameter int TLB_PAGE_BITS     = 10,    // Phase 3: 10 => 1 KB pages for 16 KB dmem
+    parameter int TLB_WALK_LATENCY  = 4      // Phase 3: page table walk latency (cycles)
 )(
     input logic clk,
     input logic rst_n
@@ -37,6 +41,8 @@ module core_top import rv32i_pkg::*; #(
   logic        mem_stall;
   logic [31:0] ex_rs1_fwd, ex_rs2_fwd;   // EX operands after forwarding
   logic [31:0] mem_ld_hit_cnt, mem_ld_miss_cnt, mem_st_hit_cnt, mem_st_miss_cnt;
+  logic [31:0] mem_tlb_hit_cnt, mem_tlb_miss_cnt;
+  logic        mem_tlb_stall;
   logic        redirect_valid;    // MEM trap OR EX mispredict/misaligned -> redirect PC, flush front end
   logic [31:0] redirect_target;
   // Misaligned jump/branch target (no C extension: target[1:0] must be 00).
@@ -284,22 +290,29 @@ module core_top import rv32i_pkg::*; #(
   end
 
   mem_stage #(
-      .USE_CACHE  (USE_CACHE),
-      .MEM_LATENCY(MEM_LATENCY),
-      .MEM_BURST  (MEM_BURST)
+      .USE_CACHE       (USE_CACHE),
+      .MEM_LATENCY     (MEM_LATENCY),
+      .MEM_BURST       (MEM_BURST),
+      .USE_TLB         (USE_TLB),
+      .TLB_ENTRIES     (TLB_ENTRIES),
+      .TLB_PAGE_BITS   (TLB_PAGE_BITS),
+      .TLB_WALK_LATENCY(TLB_WALK_LATENCY)
   ) mem_stage_inst (
-      .clk        (clk),
-      .rst_n      (rst_n),
-      .valid      (exmem_valid_q && !trap_mem),
-      .ctrl       (exmem_ctrl_q),
-      .alu_result (exmem_alu_result_q),
-      .store_data (exmem_store_data_q),
-      .mem_rdata  (mem_rdata),
-      .mem_stall  (mem_stall),
-      .ld_hit_cnt (mem_ld_hit_cnt),
-      .ld_miss_cnt(mem_ld_miss_cnt),
-      .st_hit_cnt (mem_st_hit_cnt),
-      .st_miss_cnt(mem_st_miss_cnt)
+      .clk         (clk),
+      .rst_n       (rst_n),
+      .valid       (exmem_valid_q && !trap_mem),
+      .ctrl        (exmem_ctrl_q),
+      .alu_result  (exmem_alu_result_q),
+      .store_data  (exmem_store_data_q),
+      .mem_rdata   (mem_rdata),
+      .mem_stall   (mem_stall),
+      .ld_hit_cnt  (mem_ld_hit_cnt),
+      .ld_miss_cnt (mem_ld_miss_cnt),
+      .st_hit_cnt  (mem_st_hit_cnt),
+      .st_miss_cnt (mem_st_miss_cnt),
+      .tlb_hit_cnt (mem_tlb_hit_cnt),
+      .tlb_miss_cnt(mem_tlb_miss_cnt),
+      .tlb_stall   (mem_tlb_stall)
   );
 
   // ============== MEM/WB register ==============

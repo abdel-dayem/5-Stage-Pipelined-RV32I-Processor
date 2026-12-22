@@ -40,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov tlb_unit tlb_compare
 
 all: test
 
@@ -138,5 +138,30 @@ cache_unit:
 	  rtl/dmem.sv rtl/slow_mem.sv rtl/cache.sv tb/tb_cache.sv
 	./$(CACHE_UNIT_DIR)/Vtb_cache
 
+# ---- Phase 3 / Person 6: stand-alone TLB unit test (tb/tb_tlb.sv) ----
+TLB_UNIT_DIR = obj_dir_tlb
+tlb_unit:
+	$(VERILATOR) --binary --timing --trace --assert -Wall --timescale 1ns/1ps \
+	  -Wno-DECLFILENAME -Wno-UNUSEDSIGNAL -Wno-UNUSEDPARAM \
+	  --top-module tb_tlb --Mdir $(TLB_UNIT_DIR) \
+	  rtl/tlb.sv tb/tb_tlb.sv
+	./$(TLB_UNIT_DIR)/Vtb_tlb
+
+# ---- Phase 3 / Person 6: ideal vs always-walk vs TLB comparison ----
+TLB_PROGS          ?= tlb_spatial tlb_temporal tlb_thrash tlb_mixed
+TLB_IDEAL_DIR       = obj_dir_tlb_ideal
+TLB_ALWAYS_WALK_DIR = obj_dir_tlb_walk
+tlb_compare: build
+	$(VERILATOR) $(VFLAGS) -GUSE_TLB=0 -GTLB_WALK_LATENCY=0 --Mdir $(TLB_IDEAL_DIR)       $(RTL_SRCS) $(TB_SRCS)
+	$(VERILATOR) $(VFLAGS) -GUSE_TLB=0 -GTLB_WALK_LATENCY=4 --Mdir $(TLB_ALWAYS_WALK_DIR) $(RTL_SRCS) $(TB_SRCS)
+	@for p in $(TLB_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  for m in "ideal:$(TLB_IDEAL_DIR)" "always_walk:$(TLB_ALWAYS_WALK_DIR)" "tlb:$(BUILD_DIR)"; do \
+	    echo "--- $$p [$${m%%:*}]"; \
+	    $(PYTHON) sw/run_test.py tb/programs/$$p.s --sim $${m#*:}/V$(TOP_MODULE) --max-cycles 20000 | grep -E "PASS|FAIL"; \
+	    ./$${m#*:}/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 | grep TLBSTATS; \
+	  done; \
+	done
+
 clean:
-	rm -rf $(CACHE_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov cov_haz $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(TLB_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(TLB_IDEAL_DIR) $(TLB_ALWAYS_WALK_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov cov_haz $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
