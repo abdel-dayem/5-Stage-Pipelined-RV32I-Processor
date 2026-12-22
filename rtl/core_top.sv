@@ -483,6 +483,61 @@ module core_top import rv32i_pkg::*; #(
                                            (idex_rd_addr_q == 5'd0) && !stall_if && !bubble_ex);
 `endif
 
+  // ===== PERSON 3 (BONUS): Exception / Branch Functional Coverage (cover property) =====
+  // Collected with `--coverage`; run `make exc_cov` (sw/cov_report.py --module core_top --prefix cov_exc_).
+`ifndef SYNTHESIS
+  logic p3_cov_en_q;
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) p3_cov_en_q <= 1'b0;
+    else        p3_cov_en_q <= 1'b1;
+  end
+
+  logic p3_cov_active;
+  assign p3_cov_active = p3_cov_en_q && !mem_stall;
+
+  // A valid branch resolves in EX this cycle (same condition as the predictor update)
+  logic p3_br_res;
+  assign p3_br_res = p3_cov_active && idex_valid_q && idex_ctrl_q.is_branch && !trap_mem;
+
+  // 1) Exception causes detected in MEM
+  cov_exc_cause_ecall:       cover property (@(posedge clk) p3_cov_active && trap_mem && exc_ecall);
+  cov_exc_cause_illegal:     cover property (@(posedge clk) p3_cov_active && trap_mem && exc_illegal);
+  cov_exc_cause_ld_misalign: cover property (@(posedge clk) p3_cov_active && trap_mem && exc_ld_mis);
+  cov_exc_cause_st_misalign: cover property (@(posedge clk) p3_cov_active && trap_mem && exc_st_mis);
+
+  // 2) Misaligned jump/branch target raised in EX (cause 0), by instruction kind
+  cov_exc_target_misaligned: cover property (@(posedge clk) p3_cov_active && ex_target_misaligned);
+  cov_exc_target_mis_branch: cover property (@(posedge clk) p3_cov_active && ex_target_misaligned &&
+                                             idex_ctrl_q.is_branch);
+  cov_exc_target_mis_jal:    cover property (@(posedge clk) p3_cov_active && ex_target_misaligned &&
+                                             idex_ctrl_q.is_jump && (idex_ctrl_q.opa_sel != OP_A_RS1));
+  cov_exc_target_mis_jalr:   cover property (@(posedge clk) p3_cov_active && ex_target_misaligned &&
+                                             idex_ctrl_q.is_jump && (idex_ctrl_q.opa_sel == OP_A_RS1));
+
+  // 3) Exception interactions
+  cov_exc_trap_beats_ex_jump:    cover property (@(posedge clk) p3_cov_active && trap_mem && jump_taken_ex);
+  cov_exc_trap_with_loaduse:     cover property (@(posedge clk) p3_cov_active && trap_mem && stall_if && stall_id);
+  cov_exc_wrongpath_fault_flush: cover property (@(posedge clk) p3_cov_active && redirect_valid && !trap_mem &&
+                                                 ifid_valid_q && (id_ctrl.illegal || id_ctrl.is_ecall));
+
+  // 4) Branch outcomes per funct3 (BEQ/BNE/BLT/BGE/BLTU/BGEU), taken and not taken
+  cov_exc_br_beq_taken:   cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b000 &&  jump_taken_ex);
+  cov_exc_br_beq_nt:      cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b000 && !jump_taken_ex);
+  cov_exc_br_bne_taken:   cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b001 &&  jump_taken_ex);
+  cov_exc_br_bne_nt:      cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b001 && !jump_taken_ex);
+  cov_exc_br_blt_taken:   cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b100 &&  jump_taken_ex);
+  cov_exc_br_blt_nt:      cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b100 && !jump_taken_ex);
+  cov_exc_br_bge_taken:   cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b101 &&  jump_taken_ex);
+  cov_exc_br_bge_nt:      cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b101 && !jump_taken_ex);
+  cov_exc_br_bltu_taken:  cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b110 &&  jump_taken_ex);
+  cov_exc_br_bltu_nt:     cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b110 && !jump_taken_ex);
+  cov_exc_br_bgeu_taken:  cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b111 &&  jump_taken_ex);
+  cov_exc_br_bgeu_nt:     cover property (@(posedge clk) p3_br_res && idex_ctrl_q.branch_funct3 == 3'b111 && !jump_taken_ex);
+
+  // 5) Branch in ID held by a load-use stall
+  cov_exc_br_loaduse_stall: cover property (@(posedge clk) p3_cov_active && stall_id && ifid_valid_q && id_ctrl.is_branch);
+`endif
+
   // ===== PERSON 5 (BONUS): memory-stall assertions =====
 `ifndef SYNTHESIS
   logic mem_stall_q;

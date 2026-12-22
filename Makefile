@@ -40,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov tlb_unit tlb_compare tlb_cov
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov tlb_unit tlb_compare tlb_cov exc_cov
 
 all: test
 
@@ -129,6 +129,20 @@ hazard_cov:
 	done
 	$(PYTHON) sw/cov_report.py cov_haz/*.dat --module core_top --prefix cov_haz_ --strict
 
+# ---- Phase 2 BONUS / Person 3: exception + branch functional coverage (`cover property` in core_top.sv) ----
+EXC_COV_DIR = obj_dir_exc_cov
+EXC_PROGS ?= sample_branch br_taken br_not_taken br_sign_unsign br_load_use br_chain br_shadow exc_ecall exc_illegal exc_misalign_ld exc_misalign_st exc_no_false_trap exc_trap_loaduse exc_ld_dep exc_vs_branch exc_shadow exc_misalign_target
+exc_cov:
+	rm -rf cov_exc $(EXC_COV_DIR)
+	mkdir -p cov_exc
+	$(VERILATOR) $(COV_FLAGS) --top-module $(TOP_MODULE) -CFLAGS "-DTOPNAME=V$(TOP_MODULE)" --Mdir $(EXC_COV_DIR) \
+	  $(RTL_SRCS) $(TB_SRCS) tb/cov_main.cpp
+	@for p in $(EXC_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  ./$(EXC_COV_DIR)/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 +COVFILE=cov_exc/$$p.dat | grep -E "EBREAK|%Error"; \
+	done
+	$(PYTHON) sw/cov_report.py cov_exc/*.dat --module core_top --prefix cov_exc_ --strict
+
 # ---- Phase 3 / Person 5: stand-alone cache unit test (tb/tb_cache.sv) ----
 CACHE_UNIT_DIR = obj_dir_cache
 cache_unit:
@@ -181,4 +195,4 @@ tlb_cov:
 	$(PYTHON) sw/cov_report.py cov_tlb/*.dat --module tlb --prefix cov_tlb_ --strict
 
 clean:
-	rm -rf $(CACHE_UNIT_DIR) $(TLB_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(TLB_IDEAL_DIR) $(TLB_ALWAYS_WALK_DIR) $(COV_DIR) $(COV_UNIT_DIR) $(TLB_COV_DIR) $(TLB_COV_UNIT_DIR) cov cov_haz cov_tlb $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(TLB_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(TLB_IDEAL_DIR) $(TLB_ALWAYS_WALK_DIR) $(COV_DIR) $(COV_UNIT_DIR) $(TLB_COV_DIR) $(TLB_COV_UNIT_DIR) cov cov_haz cov_tlb cov_exc $(EXC_COV_DIR) $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
