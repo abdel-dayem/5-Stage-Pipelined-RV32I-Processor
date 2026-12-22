@@ -307,4 +307,102 @@ module tlb #(
     end
   end
 
+  // ============================================================
+  // BONUS (Person 6): TLB Assertions (A12-A15) & Functional Coverage
+  // ============================================================
+`ifndef SYNTHESIS
+  logic                tlb_cov_en_q;
+  logic                cur_was_miss_q;
+  logic                prev_done_hit_q;
+  logic                prev_done_miss_q;
+  logic [ENTRIES-1:0]  all_valid_vec;
+
+  always_comb begin
+    for (int i = 0; i < ENTRIES; i++) begin
+      all_valid_vec[i] = valid_arr[i];
+    end
+  end
+
+  logic ev_hit, ev_miss, ev_miss_cold, ev_miss_evict;
+  logic ev_walk_start, ev_walk_done, ev_refill, ev_replay_hit;
+
+  assign ev_hit        = (state_q == S_IDLE) && req_valid && hit_match && !replay_q && !counted_q;
+  assign ev_miss       = (state_q == S_IDLE) && req_valid && !hit_match;
+  assign ev_miss_cold  = ev_miss && has_invalid;
+  assign ev_miss_evict = ev_miss && !has_invalid;
+  assign ev_walk_start = ev_miss;
+  assign ev_walk_done  = ((state_q == S_WALK) && (walk_cnt_q == WALK_DONE)) ||
+                         (ev_miss && (WALK_LATENCY <= 1));
+  assign ev_refill     = ev_walk_done;
+  assign ev_replay_hit = (state_q == S_IDLE) && req_valid && hit_match && replay_q;
+
+  always_ff @(posedge clk or negedge rst_n) begin
+    if (!rst_n) begin
+      tlb_cov_en_q     <= 1'b0;
+      cur_was_miss_q   <= 1'b0;
+      prev_done_hit_q  <= 1'b0;
+      prev_done_miss_q <= 1'b0;
+    end else begin
+      tlb_cov_en_q <= 1'b1;
+
+      // Track whether the active request missed, and whether the immediately
+      // preceding cycle completed a hit or a miss.
+      if (req_complete) begin
+        prev_done_hit_q  <= !cur_was_miss_q;
+        prev_done_miss_q <=  cur_was_miss_q;
+        cur_was_miss_q   <= 1'b0;
+      end else begin
+        prev_done_hit_q  <= 1'b0;
+        prev_done_miss_q <= 1'b0;
+        if (ev_miss)         cur_was_miss_q <= 1'b1;
+        else if (!req_valid) cur_was_miss_q <= 1'b0;
+      end
+
+      // ------------------------- assertions -------------------------
+      // A12: no two valid TLB entries share the same VPN
+      for (int i = 0; i < ENTRIES; i++) begin
+        for (int j = i + 1; j < ENTRIES; j++) begin
+          assert (!(valid_arr[i] && valid_arr[j] && (vpn_arr[i] == vpn_arr[j])))
+            else $error("[P6 ASSERT A12] duplicate valid VPN %0h in entries %0d and %0d",
+                        vpn_arr[i], i, j);
+        end
+      end
+
+      // A13: a TLB hit implies a valid matching entry at hit_idx
+      if (tlb_hit) begin
+        assert (valid_arr[hit_idx] && (vpn_arr[hit_idx] == req_vpn))
+          else $error("[P6 ASSERT A13] tlb_hit without valid matching entry (idx=%0d vpn=%0h)",
+                      hit_idx, req_vpn);
+      end
+
+      // A14: page offset of paddr always equals page offset of vaddr
+      if (req_valid) begin
+        assert (paddr[PAGE_BITS-1:0] == vaddr[PAGE_BITS-1:0])
+          else $error("[P6 ASSERT A14] page offset mismatch: paddr=%08h vaddr=%08h",
+                      paddr, vaddr);
+      end
+
+      // A15: walk counter never exceeds its bound
+      assert (walk_cnt_q <= WALK_DONE)
+        else $error("[P6 ASSERT A15] walk_cnt_q=%0d exceeded bound %0d",
+                    walk_cnt_q, WALK_DONE);
+    end
+  end
+
+  // ---------------- functional coverage (cover property) ----------------
+  // Collected with `--coverage`; run `make tlb_cov`.
+  cov_tlb_hit:              cover property (@(posedge clk) tlb_cov_en_q && ev_hit);
+  cov_tlb_miss_cold:        cover property (@(posedge clk) tlb_cov_en_q && ev_miss_cold);
+  cov_tlb_miss_evict:       cover property (@(posedge clk) tlb_cov_en_q && ev_miss_evict);
+  cov_tlb_walk_start:       cover property (@(posedge clk) tlb_cov_en_q && ev_walk_start);
+  cov_tlb_walk_done:        cover property (@(posedge clk) tlb_cov_en_q && ev_walk_done);
+  cov_tlb_refill:           cover property (@(posedge clk) tlb_cov_en_q && ev_refill);
+  cov_tlb_replay_hit:       cover property (@(posedge clk) tlb_cov_en_q && ev_replay_hit);
+  cov_tlb_all_entries_used: cover property (@(posedge clk) tlb_cov_en_q && (&all_valid_vec));
+  cov_tlb_load_hit:         cover property (@(posedge clk) tlb_cov_en_q && ev_hit && !req_we);
+  cov_tlb_store_hit:        cover property (@(posedge clk) tlb_cov_en_q && ev_hit &&  req_we);
+  cov_tlb_back_to_back_hit: cover property (@(posedge clk) tlb_cov_en_q && ev_hit && prev_done_hit_q);
+  cov_tlb_miss_after_miss:  cover property (@(posedge clk) tlb_cov_en_q && ev_miss && prev_done_miss_q);
+`endif
+
 endmodule : tlb

@@ -40,7 +40,7 @@ VFLAGS = --binary --timing --trace --assert -Wall \
          --top-module $(TOP_MODULE) \
          --Mdir $(BUILD_DIR)
 
-.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov tlb_unit tlb_compare
+.PHONY: all build test assemble clean bp_compare bp_unit cache_unit mem_compare cache_cov hazard_cov tlb_unit tlb_compare tlb_cov
 
 all: test
 
@@ -163,5 +163,22 @@ tlb_compare: build
 	  done; \
 	done
 
+# ---- Phase 3 BONUS / Person 6: TLB assertions + functional coverage (`cover property` in tlb.sv) ----
+TLB_COV_DIR      = obj_dir_tlb_cov
+TLB_COV_UNIT_DIR = obj_dir_tlb_cov_unit
+tlb_cov:
+	rm -rf cov_tlb $(TLB_COV_DIR) $(TLB_COV_UNIT_DIR)
+	mkdir -p cov_tlb
+	$(VERILATOR) $(COV_FLAGS) --top-module tb_tlb -CFLAGS "-DTOPNAME=Vtb_tlb" --Mdir $(TLB_COV_UNIT_DIR) \
+	  rtl/tlb.sv tb/tb_tlb.sv tb/cov_main.cpp
+	./$(TLB_COV_UNIT_DIR)/Vtb_tlb +COVFILE=cov_tlb/unit_test.dat | grep -E "tb_tlb: (PASS|FAIL)|%Error"
+	$(VERILATOR) $(COV_FLAGS) --top-module $(TOP_MODULE) -CFLAGS "-DTOPNAME=V$(TOP_MODULE)" --Mdir $(TLB_COV_DIR) \
+	  $(RTL_SRCS) $(TB_SRCS) tb/cov_main.cpp
+	@for p in $(TLB_PROGS); do \
+	  $(PYTHON) sw/asm.py tb/programs/$$p.s -o tb/programs/$$p.hex > /dev/null; \
+	  ./$(TLB_COV_DIR)/V$(TOP_MODULE) +PROGRAM=tb/programs/$$p.hex +MAX_CYCLES=20000 +COVFILE=cov_tlb/$$p.dat | grep -E "EBREAK|%Error"; \
+	done
+	$(PYTHON) sw/cov_report.py cov_tlb/*.dat --module tlb --prefix cov_tlb_ --strict
+
 clean:
-	rm -rf $(CACHE_UNIT_DIR) $(TLB_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(TLB_IDEAL_DIR) $(TLB_ALWAYS_WALK_DIR) $(COV_DIR) $(COV_UNIT_DIR) cov cov_haz $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
+	rm -rf $(CACHE_UNIT_DIR) $(TLB_UNIT_DIR) $(IDEAL_DIR) $(NOCACHE_DIR) $(TLB_IDEAL_DIR) $(TLB_ALWAYS_WALK_DIR) $(COV_DIR) $(COV_UNIT_DIR) $(TLB_COV_DIR) $(TLB_COV_UNIT_DIR) cov cov_haz cov_tlb $(BUILD_DIR) $(STATIC_DIR) $(BP_UNIT_DIR) cov_annot *.dat *.vcd retire_log.txt golden_log.txt
