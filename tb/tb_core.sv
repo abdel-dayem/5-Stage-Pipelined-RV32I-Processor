@@ -11,16 +11,32 @@ module tb_core #(
     //   cache    : -GUSE_CACHE=1 -GMEM_LATENCY=8   (default)
     //   no cache : -GUSE_CACHE=0 -GMEM_LATENCY=8
     //   ideal    : -GUSE_CACHE=0 -GMEM_LATENCY=1
-    parameter int USE_CACHE   = 1,
-    parameter int MEM_LATENCY = 8,
-    parameter int MEM_BURST   = 1
+    parameter int USE_CACHE        = 1,
+    parameter int MEM_LATENCY      = 8,
+    parameter int MEM_BURST        = 1,
+    // Phase 3 TLB configuration (override with -GUSE_TLB=0 -GTLB_WALK_LATENCY=0 ...)
+    //   tlb         : -GUSE_TLB=1 -GTLB_WALK_LATENCY=4   (default)
+    //   always_walk : -GUSE_TLB=0 -GTLB_WALK_LATENCY=4
+    //   ideal       : -GUSE_TLB=0 -GTLB_WALK_LATENCY=0
+    parameter int USE_TLB          = 1,
+    parameter int TLB_ENTRIES      = 4,
+    parameter int TLB_PAGE_BITS    = 10,
+    parameter int TLB_WALK_LATENCY = 4
 );
 
   logic clk   = 1'b0;
   logic rst_n = 1'b0;
 
-  core_top #(.ENABLE_DYNAMIC_BP(ENABLE_DYNAMIC_BP), .USE_CACHE(USE_CACHE),
-             .MEM_LATENCY(MEM_LATENCY), .MEM_BURST(MEM_BURST)) dut (
+  core_top #(
+      .ENABLE_DYNAMIC_BP(ENABLE_DYNAMIC_BP),
+      .USE_CACHE        (USE_CACHE),
+      .MEM_LATENCY      (MEM_LATENCY),
+      .MEM_BURST        (MEM_BURST),
+      .USE_TLB          (USE_TLB),
+      .TLB_ENTRIES      (TLB_ENTRIES),
+      .TLB_PAGE_BITS    (TLB_PAGE_BITS),
+      .TLB_WALK_LATENCY (TLB_WALK_LATENCY)
+  ) dut (
       .clk  (clk),
       .rst_n(rst_n)
   );
@@ -33,7 +49,9 @@ module tb_core #(
   int     cycle_count = 0;
   string  mode_s = ENABLE_DYNAMIC_BP ? "dynamic" : "static";
   string  mem_s  = (USE_CACHE != 0) ? "cache" : (MEM_LATENCY == 1 ? "ideal" : "nocache");
+  string  tlb_s  = (USE_TLB != 0) ? "tlb" : (TLB_WALK_LATENCY == 0 ? "ideal" : "always_walk");
   int     mem_stall_cycles = 0;
+  int     tlb_stall_cycles = 0;
 
   // Performance counters (stdout only — never written to retire_log.txt)
   int retired_instrs   = 0;
@@ -87,10 +105,15 @@ module tb_core #(
     end
   end
 
-  // Cycles the pipeline spent frozen waiting for memory
+  // Cycles the pipeline spent frozen waiting for memory / TLB
   always_ff @(posedge clk or negedge rst_n) begin
-    if (!rst_n)             mem_stall_cycles <= 0;
-    else if (dut.mem_stall) mem_stall_cycles <= mem_stall_cycles + 1;
+    if (!rst_n) begin
+      mem_stall_cycles <= 0;
+      tlb_stall_cycles <= 0;
+    end else begin
+      if (dut.mem_stall)     mem_stall_cycles <= mem_stall_cycles + 1;
+      if (dut.mem_tlb_stall) tlb_stall_cycles <= tlb_stall_cycles + 1;
+    end
   end
 
   always_ff @(posedge clk or negedge rst_n) begin
@@ -114,6 +137,11 @@ module tb_core #(
                  dut.mem_ld_hit_cnt, dut.mem_ld_miss_cnt,
                  (dut.mem_ld_hit_cnt + dut.mem_ld_miss_cnt > 0) ? 100.0 * real'(dut.mem_ld_hit_cnt) / real'(dut.mem_ld_hit_cnt + dut.mem_ld_miss_cnt) : 0.0,
                  dut.mem_st_hit_cnt, dut.mem_st_miss_cnt);
+        $display("TLBSTATS: tlb=%0s walk_lat=%0d cycles=%0d CPI=%0.2f hits=%0d misses=%0d hit_rate=%0.1f%% tlb_stall_cycles=%0d mem_stall_cycles=%0d",
+                 tlb_s, TLB_WALK_LATENCY, cycle_count, cpi,
+                 dut.mem_tlb_hit_cnt, dut.mem_tlb_miss_cnt,
+                 (dut.mem_tlb_hit_cnt + dut.mem_tlb_miss_cnt > 0) ? 100.0 * real'(dut.mem_tlb_hit_cnt) / real'(dut.mem_tlb_hit_cnt + dut.mem_tlb_miss_cnt) : 0.0,
+                 tlb_stall_cycles, mem_stall_cycles);
         $finish;
       end else if (dut.memwb_ctrl_q.reg_write && (dut.memwb_rd_addr_q != 5'd0)) begin
         $fdisplay(trace_fd, "%08h R %0d %08h",
